@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>3학년 대입 지원 상담</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
   :root{
     --ink:#3a2c4a;
@@ -472,6 +473,7 @@
         <div class="toolbar">
           <button class="btn ghost" onclick="printCurrentStudent()">🖨️ 이 학생 리포트 출력</button>
           <button class="btn ghost" onclick="printAllStudents()">🖨️ 선택 반 일괄출력</button>
+          <button class="btn ghost" onclick="exportAdmissionsExcel()" style="border-color:#1D6F42; color:#1D6F42;">📥 선택 반 엑셀 다운로드 (.xlsx)</button>
         </div>
         <div id="studentReport"></div>
       </div>
@@ -1401,6 +1403,126 @@ async function loadRosterTable(){
   }catch(err){
     tbody.innerHTML = '<tr><td colspan="3" class="empty">불러오기 오류</td></tr>';
   }
+}
+
+/* ---------------- 엑셀 다운로드 (샘플 양식 13개 필드 매핑) ---------------- */
+function exportAdmissionsExcel() {
+  if (!allData) {
+    alert('데이터를 불러온 후 다시 시도하세요.');
+    return;
+  }
+
+  const clsFilter = document.getElementById('classFilter').value;
+  let studentList = getStudentUnionList_();
+  if (clsFilter) {
+    studentList = studentList.filter(s => s.반 === clsFilter);
+  }
+  if (studentList.length === 0) {
+    alert('다운로드할 학생 데이터가 없습니다.');
+    return;
+  }
+
+  // 학번 순 정렬
+  studentList.sort((a, b) => String(a.학번).localeCompare(String(b.학번), undefined, { numeric: true }));
+
+  // 합격 여부 텍스트 정리 (예: 예비 24(추합), 최초합격 등)
+  const formatResultText = (app) => {
+    const r = normalizeResult(app.결과);
+    if (!r) return '';
+    if (r === '예비') {
+      const num = app.최종예비번호 || app.예비번호 || '';
+      return num ? `예비 ${num}` : '예비';
+    }
+    if (r === '충원합격') {
+      const num = app.최종예비번호 || app.예비번호 || '';
+      return num ? `예비 ${num}(추합)` : '충원합격';
+    }
+    return r;
+  };
+
+  // 전년도 입결 텍스트 정리 (입결데이터 우선, 없으면 학생 입력 참고등급)
+  const formatLastCutText = (app) => {
+    const cuts = matchCutoffs(app);
+    if (cuts.length > 0) {
+      return `${cuts[0].연도}:${cuts[0].컷등급}`;
+    }
+    return app.참고등급 ? String(app.참고등급) : '';
+  };
+
+  // 유형별 시트 행 생성
+  const buildSheetRows = (type) => {
+    const rows = [];
+    let seq = 1;
+
+    studentList.forEach((student) => {
+      const apps = (allData.applications || [])
+        .filter(a => String(a.학번) === String(student.학번) && a.이름 === student.이름 && a.유형 === type)
+        .sort((a, b) => (a.순번 || 0) - (b.순번 || 0));
+
+      if (apps.length === 0) return;
+
+      apps.forEach((app, idx) => {
+        const suneung = app.수능최저 === '있음' ? '○' : (app.수능최저 === '없음' ? 'X' : '');
+
+        rows.push([
+          idx === 0 ? seq : '',            // 연번 (첫 줄만 표시)
+          idx === 0 ? student.학번 : '',   // 학번
+          idx === 0 ? student.이름 : '',   // 성명
+          app.학교명 || '',                // 대학명
+          app.학과 || '',                  // 학과명
+          app.전형 || '',                  // 전형명
+          '',                              // 전형 방법 (현재 앱 미입력 항목 → 빈칸)
+          '',                              // 선발 인원 (현재 앱 미입력 항목 → 빈칸)
+          suneung,                         // 수능 최저 (○ / X)
+          '',                              // 면접/실기 일자 (현재 앱 미입력 항목 → 빈칸)
+          app.등급 || '',                  // 학생 성적
+          formatLastCutText(app),          // 전년도 입결
+          formatResultText(app)            // 합격 여부
+        ]);
+      });
+
+      seq++;
+    });
+
+    return rows;
+  };
+
+  // 워크시트 생성 헬퍼 (제목 1행 + 빈 행 1행 + 헤더 1행 + 데이터)
+  const createSheet = (titleText, rows) => {
+    const header = [
+      '연번', '학번', '성명', '대학명', '학과명', '전형명',
+      '전형 방법', '선발\n인원', '수능\n최저', '면접/실기\n일자',
+      '학생\n성적', '전년도\n입결', '합격\n여부'
+    ];
+
+    const aoa = [
+      [titleText],
+      [],
+      header,
+      ...rows
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 12 } }];
+    ws['!cols'] = [
+      { wch: 6 },  { wch: 10 }, { wch: 10 }, { wch: 18 },
+      { wch: 20 }, { wch: 16 }, { wch: 16 }, { wch: 9 },
+      { wch: 8 },  { wch: 13 }, { wch: 10 }, { wch: 13 },
+      { wch: 15 }
+    ];
+    return ws;
+  };
+
+  const wb = XLSX.utils.book_new();
+  const ws4 = createSheet('2027학년도 대입 원서 접수 및 합격 현황(4년제 일반대학)', buildSheetRows('4년제'));
+  const ws2 = createSheet('2027학년도 대입 원서 접수 및 합격 현황(2,3,4년제 전문대학)', buildSheetRows('전문대'));
+
+  XLSX.utils.book_append_sheet(wb, ws4, '4년제 일반대학');
+  XLSX.utils.book_append_sheet(wb, ws2, '2,3,4년제 전문대학');
+
+  const clsLabel = clsFilter ? clsFilter.replace(/\s+/g, '') : '전체반';
+  const today = new Date().toISOString().slice(0, 10);
+  XLSX.writeFile(wb, `2027._대입_수시_원서_접수_및_합격_현황(김해한일여고_${clsLabel})_${today}.xlsx`);
 }
 
 checkConfig();
